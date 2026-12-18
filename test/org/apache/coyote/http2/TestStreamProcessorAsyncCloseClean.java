@@ -118,6 +118,45 @@ public class TestStreamProcessorAsyncCloseClean extends Http2TestBase {
 
 
     /*
+     * The client sends more request body than it declared. That is an error raised by the connection thread while the
+     * application owns the request. The processor must be cleaned up even though the application never completes the
+     * request.
+     *
+     * Tomcat 10.1.41 adaptation: upstream treats this as a stream error and checks that the connection remains usable.
+     * In 10.1.41 it is a connection error so the connection is closed.
+     */
+    @Test
+    public void testDataExceedingContentLengthAfterCloseCleanWhileAsync() throws Exception {
+        startCloseCleanAsyncRequest();
+
+        // contentLength is 1000
+        sendData(3, 1001);
+        readUntil("0-Goaway-");
+
+        assertStreamErrorCleanedUp();
+    }
+
+
+    /*
+     * The client exceeds the flow control window, while the declared content length is not exceeded. The result must
+     * be that the processor is cleaned up, whether the server treats it as a stream or as a connection error.
+     */
+    @Test
+    public void testDataBeyondWindowAfterCloseCleanWhileAsync() throws Exception {
+        contentLength = 100000;
+        startCloseCleanAsyncRequest();
+
+        sendData(3, WINDOW_SIZE);
+        // One byte too many
+        sendData(3, 1);
+        readUntil("3-RST-");
+
+        assertStreamErrorCleanedUp();
+        assertConnectionUsable(5);
+    }
+
+
+    /*
      * The application never completes the request. The asynchronous timeout must end it and clean up.
      */
     @Test
@@ -250,6 +289,15 @@ public class TestStreamProcessorAsyncCloseClean extends Http2TestBase {
         }
         Assert.assertEquals(0, waitingProcessors());
         Assert.assertNull(asyncError.get());
+    }
+
+
+    private void assertStreamErrorCleanedUp() throws Exception {
+        long end = System.currentTimeMillis() + WAIT_LIMIT;
+        while (waitingProcessors() > 0 && System.currentTimeMillis() < end) {
+            Thread.sleep(100);
+        }
+        Assert.assertEquals(0, waitingProcessors());
     }
 
 
